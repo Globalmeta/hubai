@@ -72,6 +72,28 @@ export interface ChatMessage {
   content: string;
 }
 
+/** How the request ended. */
+export type HubAIUsageOutcome = "completed" | "max_loops" | "aborted" | "error";
+
+/**
+ * Token usage of one chat request, summed over every finished model turn.
+ * Numbers and the model name only: never message text or tool results.
+ */
+export interface HubAIUsage {
+  /** Uncached input tokens. */
+  inputTokens: number;
+  outputTokens: number;
+  /** Input tokens written to the prompt cache. */
+  cacheCreationInputTokens: number;
+  /** Input tokens read from the prompt cache. */
+  cacheReadInputTokens: number;
+  /** Model reported by the API; the configured model if no turn finished. */
+  model: string;
+  /** Finished model turns. 0 when the first call failed or was aborted. */
+  turns: number;
+  outcome: HubAIUsageOutcome;
+}
+
 export interface HubAIConfig<Ctx extends HubAIContext = HubAIContext> {
   tools: HubTool<Ctx>[];
   /** Static string is cached; a function lets the host vary it (disables cache benefit). */
@@ -89,6 +111,14 @@ export interface HubAIConfig<Ctx extends HubAIContext = HubAIContext> {
   /** Prompt caching on the system prefix. Default true. */
   cache?: boolean;
   onError?: (err: unknown, ctx?: Ctx) => string;
+  /**
+   * Called once per chat request that reaches the model loop, also when it is
+   * aborted or fails, with the totals so far. A turn that is cut off mid-call
+   * returns no usage and is not included. Awaited (up to 5 s) before the stream
+   * closes so serverless hosts can persist it; a throwing, rejecting or hanging
+   * callback never affects the chat.
+   */
+  onUsage?: (usage: HubAIUsage, ctx: Ctx) => void | Promise<void>;
   messages?: HubAIMessages;
 }
 

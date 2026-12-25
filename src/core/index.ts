@@ -17,6 +17,8 @@ export type {
   HubAIConfig,
   HubAIContext,
   HubAIMessages,
+  HubAIUsage,
+  HubAIUsageOutcome,
   HubLink,
   HubTool,
   RateLimiter,
