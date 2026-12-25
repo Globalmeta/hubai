@@ -51,6 +51,19 @@ const rateLimiter: RateLimiter<Ctx> = {
 };
 ```
 
+## Usage reporting (optional)
+
+`onUsage` receives the token totals of each chat request, for example to track
+cost per organization:
+
+```ts
+const onUsage = async (usage: HubAIUsage, ctx: Ctx) => {
+  await ctx.db.insertUsage({ orgId: ctx.orgId, ...usage });
+};
+```
+
+Details are in the [API reference](api-reference.md#usage-reporting-onusage).
+
 ## Wire it up
 
 ```ts

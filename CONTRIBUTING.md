@@ -8,6 +8,7 @@ Internal Globalmeta package. These are the working rules for the repo.
 npm install
 npm run typecheck   # tsc --noEmit
 npm run build       # tsup -> dist/ (ESM + d.ts) + styles.css + "use client"
+npm test            # node --test against dist/ (build first)
 npm run dev         # tsup --watch
 ```
 

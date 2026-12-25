@@ -21,6 +21,7 @@ function encodeComment(text) {
 }
 
 // src/core/anthropic-loop.ts
+var USAGE_CALLBACK_TIMEOUT_MS = 5e3;
 function resolveLink(emitLink, result) {
   if (typeof emitLink === "function") return emitLink(result);
   try {
@@ -39,6 +40,24 @@ function makeSummary(result, redact, maxChars) {
   if (redact) return redact(result);
   if (maxChars === false) return void 0;
   return result.slice(0, maxChars);
+}
+async function reportUsage(onUsage, usage, ctx) {
+  let timer;
+  try {
+    await Promise.race([
+      onUsage(usage, ctx),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("onUsage timed out")),
+          USAGE_CALLBACK_TIMEOUT_MS
+        );
+      })
+    ]);
+  } catch (err) {
+    if (typeof console !== "undefined") console.error("[hubai] onUsage:", err);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 function runToolLoop(opts) {
   const encoder = new TextEncoder();
@@ -71,7 +90,30 @@ function runToolLoop(opts) {
           send({ text: (i > 0 ? " " : "") + (words[i] ?? "") });
         }
       };
+      const usage = {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheCreationInputTokens: 0,
+        cacheReadInputTokens: 0,
+        model: opts.model,
+        turns: 0
+      };
+      let outcome = "error";
       try {
+        outcome = await run();
+      } catch (err) {
+        if (ac.signal.aborted) {
+          outcome = "aborted";
+        } else {
+          send({ error: opts.onError(err) });
+        }
+      } finally {
+        if (opts.onUsage) {
+          await reportUsage(opts.onUsage, { ...usage, outcome }, opts.ctx);
+        }
+      }
+      close();
+      async function run() {
         const conversation = opts.messages.map((m) => ({
           role: m.role,
           content: m.content
@@ -79,7 +121,7 @@ function runToolLoop(opts) {
         let loopCount = 0;
         let hasWriteAction = false;
         while (loopCount < opts.maxToolLoops) {
-          if (ac.signal.aborted) return close();
+          if (ac.signal.aborted) return "aborted";
           loopCount++;
           const response = await opts.anthropic.messages.create(
             {
@@ -91,6 +133,12 @@ function runToolLoop(opts) {
             },
             { signal: ac.signal }
           );
+          usage.turns++;
+          usage.model = response.model ?? opts.model;
+          usage.inputTokens += response.usage?.input_tokens ?? 0;
+          usage.outputTokens += response.usage?.output_tokens ?? 0;
+          usage.cacheCreationInputTokens += response.usage?.cache_creation_input_tokens ?? 0;
+          usage.cacheReadInputTokens += response.usage?.cache_read_input_tokens ?? 0;
           const text = response.content.filter((b) => b.type === "text").map((b) => b.text).join("");
           streamText(text);
           const toolUseBlocks = response.content.filter(
@@ -99,11 +147,11 @@ function runToolLoop(opts) {
           if (toolUseBlocks.length === 0) {
             if (hasWriteAction) send({ refresh: true });
             if (!closed) controller.enqueue(encoder.encode(encodeDone()));
-            return close();
+            return "completed";
           }
           const toolResults = [];
           for (const block of toolUseBlocks) {
-            if (ac.signal.aborted) return close();
+            if (ac.signal.aborted) return "aborted";
             const name = block.name;
             const tool = toolMap.get(name);
             send({ tool_status: name, status: "executing" });
@@ -143,11 +191,7 @@ function runToolLoop(opts) {
         }
         send({ text: opts.maxLoopsMessage });
         if (!closed) controller.enqueue(encoder.encode(encodeDone()));
-        return close();
-      } catch (err) {
-        if (ac.signal.aborted) return close();
-        send({ error: opts.onError(err) });
-        return close();
+        return "max_loops";
       }
     },
     cancel() {
@@ -251,6 +295,7 @@ function createHubAI(config) {
           ctx,
           messages,
           onError: (err) => onError(err, ctxForError),
+          onUsage: config.onUsage,
           maxLoopsMessage: msg.maxLoops ?? "Reached the maximum number of steps.",
           signal: req.signal
         });

@@ -1,6 +1,6 @@
 {
   "name": "@kartal-onur/hubai",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "HubAI — embeddable, framework-agnostic in-app AI assistant engine (Anthropic tool-use + SSE) with a headless React UI and a Supabase adapter. Context-scoped answers, in-app navigation, link replies.",
   "type": "module",
   "private": false,
@@ -42,6 +42,7 @@
     "build": "tsup && cp src/react/styles.css dist/react/styles.css && node scripts/add-use-client.mjs",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "peerDependencies": {

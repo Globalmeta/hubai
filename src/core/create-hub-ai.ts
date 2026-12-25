@@ -103,6 +103,7 @@ export function createHubAI<Ctx extends HubAIContext = HubAIContext>(
           ctx,
           messages,
           onError: (err) => onError(err, ctxForError),
+          onUsage: config.onUsage,
           maxLoopsMessage: msg.maxLoops ?? "Reached the maximum number of steps.",
           signal: req.signal,
         });

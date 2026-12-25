@@ -6,8 +6,18 @@ import type {
   ToolResultBlockParam,
   ToolUseBlock,
 } from "@anthropic-ai/sdk/resources/messages";
-import type { ChatMessage, HubAIContext, HubLink, HubTool } from "./types";
+import type {
+  ChatMessage,
+  HubAIContext,
+  HubAIUsage,
+  HubAIUsageOutcome,
+  HubLink,
+  HubTool,
+} from "./types";
 import { encodeDone, encodeSSE, type SSEEvent } from "./sse";
+
+// A hanging onUsage callback must not hold the response open.
+const USAGE_CALLBACK_TIMEOUT_MS = 5_000;
 
 interface RunLoopOptions<Ctx extends HubAIContext> {
   anthropic: Anthropic;
@@ -21,6 +31,7 @@ interface RunLoopOptions<Ctx extends HubAIContext> {
   ctx: Ctx;
   messages: ChatMessage[];
   onError: (err: unknown) => string;
+  onUsage?: (usage: HubAIUsage, ctx: Ctx) => void | Promise<void>;
   maxLoopsMessage: string;
   /** Aborts the Anthropic call and stops the loop on client disconnect. */
   signal?: AbortSignal;
@@ -53,6 +64,31 @@ function makeSummary(
   if (redact) return redact(result);
   if (maxChars === false) return undefined;
   return result.slice(0, maxChars);
+}
+
+// Hand the totals to the host. Never throws: usage reporting must not be able to
+// break a chat.
+async function reportUsage<Ctx extends HubAIContext>(
+  onUsage: NonNullable<RunLoopOptions<Ctx>["onUsage"]>,
+  usage: HubAIUsage,
+  ctx: Ctx
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      onUsage(usage, ctx),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("onUsage timed out")),
+          USAGE_CALLBACK_TIMEOUT_MS
+        );
+      }),
+    ]);
+  } catch (err) {
+    if (typeof console !== "undefined") console.error("[hubai] onUsage:", err);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // The Anthropic tool-use loop, emitting the SSE wire contract. Runtime-agnostic:
@@ -96,7 +132,34 @@ export function runToolLoop<Ctx extends HubAIContext>(
         }
       };
 
+      const usage: Omit<HubAIUsage, "outcome"> = {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheCreationInputTokens: 0,
+        cacheReadInputTokens: 0,
+        model: opts.model,
+        turns: 0,
+      };
+
+      let outcome: HubAIUsageOutcome = "error";
       try {
+        outcome = await run();
+      } catch (err) {
+        // Client disconnect / cancel: just close, do not emit on a dead stream.
+        if (ac.signal.aborted) {
+          outcome = "aborted";
+        } else {
+          send({ error: opts.onError(err) });
+        }
+      } finally {
+        // Report before closing: serverless hosts may freeze once the stream ends.
+        if (opts.onUsage) {
+          await reportUsage(opts.onUsage, { ...usage, outcome }, opts.ctx);
+        }
+      }
+      close();
+
+      async function run(): Promise<HubAIUsageOutcome> {
         const conversation: MessageParam[] = opts.messages.map((m) => ({
           role: m.role,
           content: m.content,
@@ -106,7 +169,7 @@ export function runToolLoop<Ctx extends HubAIContext>(
         let hasWriteAction = false;
 
         while (loopCount < opts.maxToolLoops) {
-          if (ac.signal.aborted) return close();
+          if (ac.signal.aborted) return "aborted";
           loopCount++;
 
           const response = await opts.anthropic.messages.create(
@@ -121,6 +184,13 @@ export function runToolLoop<Ctx extends HubAIContext>(
             },
             { signal: ac.signal }
           );
+
+          usage.turns++;
+          usage.model = response.model ?? opts.model;
+          usage.inputTokens += response.usage?.input_tokens ?? 0;
+          usage.outputTokens += response.usage?.output_tokens ?? 0;
+          usage.cacheCreationInputTokens += response.usage?.cache_creation_input_tokens ?? 0;
+          usage.cacheReadInputTokens += response.usage?.cache_read_input_tokens ?? 0;
 
           // Stream any assistant text in this turn (interleaved with a tool call,
           // or the final answer). Done once per turn so it is never dropped.
@@ -137,13 +207,13 @@ export function runToolLoop<Ctx extends HubAIContext>(
           if (toolUseBlocks.length === 0) {
             if (hasWriteAction) send({ refresh: true });
             if (!closed) controller.enqueue(encoder.encode(encodeDone()));
-            return close();
+            return "completed";
           }
 
           const toolResults: ContentBlockParam[] = [];
 
           for (const block of toolUseBlocks) {
-            if (ac.signal.aborted) return close();
+            if (ac.signal.aborted) return "aborted";
             const name = block.name;
             const tool = toolMap.get(name);
 
@@ -192,12 +262,7 @@ export function runToolLoop<Ctx extends HubAIContext>(
 
         send({ text: opts.maxLoopsMessage });
         if (!closed) controller.enqueue(encoder.encode(encodeDone()));
-        return close();
-      } catch (err) {
-        // Client disconnect / cancel: just close, do not emit on a dead stream.
-        if (ac.signal.aborted) return close();
-        send({ error: opts.onError(err) });
-        return close();
+        return "max_loops";
       }
     },
     cancel() {

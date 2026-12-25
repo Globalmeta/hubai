@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-25
+
+### Added
+
+- **Core**: optional `onUsage(usage, ctx)` in `HubAIConfig`. Called once per chat request with the token totals of all finished model turns (input, output, cache write, cache read), the model name, the number of turns and the outcome (`completed`, `max_loops`, `aborted`, `error`). Also fires when the request is aborted or fails. It carries no message text or tool results, and a failing or hanging callback never affects the chat. Without it, behavior is unchanged.
+- Types `HubAIUsage` and `HubAIUsageOutcome`.
+- First test suite (`npm test`, runs against the built `dist`), also in CI.
+
 ## [0.1.2] - 2026-06-29
 
 ### Changed

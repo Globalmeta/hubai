@@ -20,7 +20,27 @@
 | `summaryMaxChars` | `number \| false` | `100` | `false` omits tool status summaries. |
 | `cache` | `boolean` | `true` | Prompt caching on the system prefix. |
 | `onError` | `(err, ctx?) => string` | `mapAnthropicError` | Friendly message for the `error` event. |
+| `onUsage` | `(usage, ctx) => void \| Promise<void>` | none | Token totals, once per request. See below. |
 | `messages` | `HubAIMessages` | English defaults | Override 401/400/429/empty/max-loops copy. |
+
+### Usage reporting (`onUsage`)
+
+```ts
+interface HubAIUsage {
+  inputTokens: number;              // uncached input
+  outputTokens: number;
+  cacheCreationInputTokens: number; // written to the prompt cache
+  cacheReadInputTokens: number;     // read from the prompt cache
+  model: string;                    // as reported by the API
+  turns: number;                    // finished model turns
+  outcome: "completed" | "max_loops" | "aborted" | "error";
+}
+```
+
+- Fires once per request that reaches the model loop. Requests rejected earlier (401, 400, 429, 500) do not fire it.
+- On abort or error it reports the turns that finished. A turn cut off mid-call returns no usage, so it is not counted; the provider may still bill it. If the first call fails, all totals and `turns` are 0.
+- Awaited before the stream closes, for at most 5 seconds, so serverless hosts can persist the row. `[DONE]` has already been sent by then.
+- A throwing, rejecting or hanging callback is logged and ignored.
 
 ### `defineTool<Ctx, I>(tool): HubTool<Ctx, I>`
 
@@ -37,7 +57,7 @@ screenDescription?; entityIdDescription?; buildHref?; defaultLabel? }`.
 - `noopRateLimiter`, `envApiKeyResolver`
 - `mapAnthropicError(err): string`
 - `encodeSSE(event)`, `encodeDone()`, `encodeComment(text)`, `SSE_DONE`
-- Types: `SSEEvent`, `HubAIContext`, `HubAIConfig`, `HubAI`, `HubTool`, `HubLink`, `ContextResolver`, `ApiKeyResolver`, `RateLimiter`, `RateLimitResult`, `HubAIMessages`, `ChatMessage`, `AnthropicTool`
+- Types: `SSEEvent`, `HubAIContext`, `HubAIConfig`, `HubAI`, `HubTool`, `HubLink`, `ContextResolver`, `ApiKeyResolver`, `RateLimiter`, `RateLimitResult`, `HubAIMessages`, `HubAIUsage`, `HubAIUsageOutcome`, `ChatMessage`, `AnthropicTool`
 
 ### SSE contract (`SSEEvent`)
 
